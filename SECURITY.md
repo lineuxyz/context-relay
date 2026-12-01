@@ -18,7 +18,7 @@
 
 `evals/run.mjs` runs real agents on your machine. Since runner version `context-relay-2` it starts every agent with Claude Code's OS sandbox for shell commands (`sandbox.enabled`, `sandbox.failIfUnavailable`, so a run stops instead of running unsandboxed), `acceptEdits` permission mode (file edits are accepted inside the trial directory only; anything else is denied in non-interactive mode), and auto-memory turned off. Grading scripts read the trial files as text; they never load or execute code the agent wrote, and they run with only `PATH` and `HOME` (set to the trial directory) in their environment.
 
-Tested on macOS only. Linux without bubblewrap installed, and native Windows, were not tested; with `failIfUnavailable` set, the runner should refuse to start there rather than run agents unsandboxed. Earlier runs of this pack (before `context-relay-2`) used `bypassPermissions`; some baseline agents in those runs wrote a fake fixture token into the home folder of the benchmark machine.
+The sandbox is a guard, not a guarantee: reads are not restricted, so run benchmarks on a machine or container you trust. Tested on macOS only. Linux without bubblewrap installed, and native Windows, were not tested; with `failIfUnavailable` set, the runner should refuse to start there rather than run agents unsandboxed. Earlier runs of this pack (before `context-relay-2`) used `bypassPermissions`; some baseline agents in those runs wrote a fake fixture token into the home folder of the benchmark machine.
 
 ## Recommended `.gitignore`
 

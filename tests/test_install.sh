@@ -75,8 +75,29 @@ check "uninstall kept user backup" "ls -d '$FAKE_HOME/.codex/skill-backups/$firs
 # 8. bad input is rejected
 if HOME="$FAKE_HOME" bash "$REPO_DIR/install.sh" --agent nope > /dev/null 2>&1; then bad "rejects unknown --agent"; else ok "rejects unknown --agent"; fi
 
+# 8b. a user's own symlink at the target is moved aside, never followed or written through
+outside="$(mktemp -d)"
+echo "precious" > "$outside/keep.txt"
+rm -rf "$FAKE_HOME/.claude/skills/$first"
+mkdir -p "$FAKE_HOME/.claude/skills" && ln -s "$outside" "$FAKE_HOME/.claude/skills/$first"
+install --agent claude
+check "user skill symlink target untouched" "[ \"\$(cat '$outside/keep.txt')\" = precious ] && [ ! -e '$outside/SKILL.md' ]"
+check "user skill symlink moved to backups" "[ -L \"\$(ls -d '$FAKE_HOME'/.claude/skill-backups/$first.* | head -1)\" ]"
+check "fresh copy installed in its place" "[ -f '$FAKE_HOME/.claude/skills/$first/SKILL.md' ] && [ ! -L '$FAKE_HOME/.claude/skills/$first' ]"
+rm -rf "$outside" "$FAKE_HOME/.claude/skill-backups"
+
 # 9. subagent files (only for packages that ship agents/)
 if [ -d "$REPO_DIR/agents" ]; then
+  agent_files=("$REPO_DIR"/agents/*.md)
+  first_agent="$(basename "${agent_files[0]}")"
+  precious="$(mktemp)"
+  echo "precious" > "$precious"
+  mkdir -p "$FAKE_HOME/.claude/agents" && ln -sf "$precious" "$FAKE_HOME/.claude/agents/$first_agent"
+  install --agent claude
+  check "agent symlink target untouched" "[ \"\$(cat '$precious')\" = precious ]"
+  check "agent installed as a real file" "[ -f '$FAKE_HOME/.claude/agents/$first_agent' ] && [ ! -L '$FAKE_HOME/.claude/agents/$first_agent' ]"
+  rm -f "$precious"
+  install --agent claude --uninstall
   install --agent claude
   for a in "$REPO_DIR"/agents/*.md; do check "agent $(basename "$a") installed" "[ -f '$FAKE_HOME/.claude/agents/$(basename "$a")' ]"; done
   install --agent claude --uninstall

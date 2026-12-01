@@ -102,7 +102,10 @@ install_skill() {
   run mkdir -p "$dest_dir"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ -L "$dest" ]; then
-      run rm -f "$dest"
+      case "$(readlink "$dest")" in
+        "$REPO_DIR"/*) run rm -f "$dest" ;;                    # our own --link install
+        *) move_to_backup "$dest" "is a symlink you created" ;;  # never follow or drop a user's link
+      esac
     elif [ -f "$dest/$MARKER_FILE" ] && diff -rq -x "$MARKER_FILE" "$src" "$dest" > /dev/null 2>&1; then
       run rm -rf "$dest"
     elif [ -f "$dest/$MARKER_FILE" ]; then
@@ -126,7 +129,13 @@ install_agent_file() {
   local dest
   dest="$dest_dir/$(basename "$src")"
   run mkdir -p "$dest_dir"
-  if [ -e "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$src" "$dest"; then
+  if [ -L "$dest" ]; then
+    # Never write through a symlink (dotfile managers): move the link aside unless it is our own.
+    case "$(readlink "$dest")" in
+      "$REPO_DIR"/*) run rm -f "$dest" ;;
+      *) move_to_backup "$dest" "is a symlink you created" ;;
+    esac
+  elif [ -e "$dest" ] && ! cmp -s "$src" "$dest"; then
     move_to_backup "$dest" "differs from this package's copy"
   fi
   if [ "$MODE" = "link" ]; then run ln -sf "$src" "$dest"; else run cp "$src" "$dest"; fi
