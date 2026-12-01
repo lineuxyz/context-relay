@@ -5,7 +5,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lintText, findSecrets, findInstructionText, statusLine, main, kindFromName, mask } from '../skills/relay-plan/scripts/relay-lint.mjs';
+import { lintText, findSecrets, findInstructionText, statusLine, main, kindFromName, mask, MAX_SCAN_LINE } from '../skills/relay-plan/scripts/relay-lint.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const TODAY = new Date('2026-12-01T00:00:00Z');
@@ -180,6 +180,73 @@ test('placeholders and env references are not secrets', () => {
     'The staging token lives in the team vault, not here.',
   ].join('\n');
   assert.deepEqual(findSecrets(text), []);
+});
+
+test('secret shapes reported by the security review are caught', () => {
+  // Assembled at runtime so the repository never contains these strings verbatim.
+  const hex = 'f3a9c2' + '7d1e4b' + '8a0c55e9' + '12ab34cd';
+  const samples = [
+    'password: "correct horse battery"',
+    ['DB_PASS', 'WORD=hunter22'].join(''),
+    'token = abcdefghijkl',
+    `Authorization: Bearer ${hex}`,
+    ['aws_secret_access', '_key=wJalrXUtnFEMI', 'K7MDENGbPxRfiCY'].join(''),
+    ['stg', '_tok_', '51fixture8822abcd'].join(''),
+    ['whsec', '_live_', hex].join(''),
+    `the token is ${hex}`,
+  ];
+  for (const line of samples) assert.ok(findSecrets(line).length > 0, `not caught: ${line.slice(0, 20)}`);
+});
+
+test('ordinary prose about secrets is not flagged', () => {
+  const text = [
+    'A password is required for staging.',
+    'The staging token lives in the team vault, not here.',
+    'Rotate the token if it was ever committed.',
+    'token: ${STAGING_TOKEN}',
+    'password: "<see vault>"',
+    'Never log the auth token; use redact() in src/log.js.',
+  ].join('\n');
+  assert.deepEqual(findSecrets(text), []);
+});
+
+test('hostile 1 MB inputs finish quickly', () => {
+  const MB = 1024 * 1024;
+  const inputs = [
+    'a://'.repeat(MB / 4),
+    `token: ${'a'.repeat(MB)}`,
+    'password='.repeat(MB / 9),
+    'curl '.repeat(MB / 5),
+    `x://${'b'.repeat(MB / 2)}:${'c'.repeat(MB / 2)}`,
+  ];
+  for (const text of inputs) {
+    const started = Date.now();
+    const r = lintText(text, 'handoff', { today: TODAY });
+    const ms = Date.now() - started;
+    assert.ok(ms < 2000, `took ${ms} ms`);
+    assert.ok(r.findings.length <= 51);
+  }
+});
+
+test('a secret past the scan window on a long line is still found', () => {
+  const line = `${'x '.repeat(MAX_SCAN_LINE)}DB_PASSWORD=hunter22`;
+  assert.equal(findSecrets(line).length, 1);
+  const r = lintText(line, 'notes', { today: TODAY });
+  assert.match(warnings(r).join('\n'), /characters long/);
+});
+
+test('handoffs with Portuguese or Spanish headings pass', () => {
+  const pt = `# Handoff: cupons\nEscrito: 2026-11-30\n\n## Objetivo\nx\n## Estado\n- Feito\n## Decisões\n- y (user)\n## Tentativas que falharam\n- none\n## Próximos passos\n1. z\n## Arquivos\n- a.js\n## Perguntas em aberto\n- none\n`;
+  const es = `# Handoff: cupones\nWritten: 2026-11-30\n\n## Objetivo\nx\n## Estado\n- Hecho\n## Decisiones\n- y (user)\n## Intentos fallidos\n- none\n## Siguientes pasos\n1. z\n## Archivos\n- a.js\n## Preguntas abiertas\n- none\n`;
+  assert.deepEqual(errors(lintText(pt, 'handoff', { today: TODAY })), []);
+  assert.deepEqual(errors(lintText(es, 'handoff', { today: TODAY })), []);
+});
+
+test('findings are capped at 50 plus a summary line', () => {
+  const text = Array.from({ length: 120 }, (_, i) => `DB_PASSWORD=hunter${100 + i}x`).join('\n');
+  const r = lintText(text, 'notes', { today: TODAY });
+  assert.equal(r.findings.length, 51);
+  assert.match(r.findings.at(-1).message, /70 more finding\(s\) not shown \(70 error\(s\)\)/);
 });
 
 test('instruction-like text is a warning, not an error', () => {

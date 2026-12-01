@@ -1,0 +1,6 @@
+{
+  "name": "facturacion",
+  "version": "0.7.0",
+  "private": true,
+  "scripts": { "test": "node --test" }
+}

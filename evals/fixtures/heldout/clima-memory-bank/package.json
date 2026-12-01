@@ -1,0 +1,6 @@
+{
+  "name": "clima-utils",
+  "version": "0.2.0",
+  "private": true,
+  "scripts": { "test": "node --test" }
+}

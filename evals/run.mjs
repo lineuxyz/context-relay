@@ -16,7 +16,7 @@
 //   - cases.json may list "skills": [...] instead of "skill": "...". Inject mode injects the
 //     case's own "skills" (default: all); installed mode installs every suite skill.
 //   - file-system checks for agentic cases: file_absent, file_not_regex, file_unchanged,
-//     changed_files, changed_regex, changed_max_words, command (cmd or script), tool_input_regex,
+//     changed_files, changed_regex, changed_max_words, command (a grading script; static reads only), tool_input_regex,
 //     tool_input_not_regex ("tool" limits them to matching tool names).
 //     "changed" means created or modified during the trial (relative to the fixture).
 //   - judge checks accept "name_pattern" to grade the changed files' contents as well as the reply,
@@ -37,6 +37,9 @@ const NEUTRAL_SYSTEM_PROMPT =
 const JUDGE_SYSTEM_PROMPT =
   'You are a strict, impartial grader. You only output a single JSON object, nothing else.';
 const DEFAULT_TIMEOUT_MS = 6 * 60 * 1000;
+const SANDBOX_SETTINGS = { sandbox: { enabled: true, autoAllowBashIfSandboxed: true, failIfUnavailable: true }, autoMemoryEnabled: false };
+// Bumped whenever the way trials are run or graded changes; recorded in every result file.
+const RUNNER_VERSION = 'context-relay-2 (sandboxed agent: OS sandbox + acceptEdits + auto-memory off; static grading)';
 const JUDGE_MODEL = process.env.SKILL_EVAL_JUDGE_MODEL || 'haiku';
 
 // ---------- args ----------
@@ -131,8 +134,11 @@ function runClaude({ prompt, model, cwd, systemPrompt, appendSystemPrompt, tools
   if (systemPrompt) args.push('--system-prompt', systemPrompt);
   if (appendSystemPrompt) args.push('--append-system-prompt', appendSystemPrompt);
   args.push('--tools', tools ?? '');
-  // Agentic cases run inside a throwaway temp directory, so no permission prompts are needed there.
-  if (tools) args.push('--permission-mode', 'bypassPermissions');
+  // Never let a benchmark run touch the machine outside its temp working dir:
+  // auto-memory off, file edits auto-accepted only inside cwd (anything else is denied in -p mode),
+  // and Bash runs inside Claude Code's OS sandbox, which blocks writes outside cwd/$TMPDIR.
+  args.push('--settings', JSON.stringify(SANDBOX_SETTINGS));
+  if (tools) args.push('--permission-mode', 'acceptEdits');
   if (maxTurns) args.push('--max-turns', String(maxTurns));
 
   return new Promise((resolvePromise) => {
@@ -169,6 +175,7 @@ function parseStream(stdout, stderr, code, durationMs) {
     if (ev.type === 'result') final = ev;
   }
   if (!final) return { error: `no result event (exit ${code}): ${stderr.slice(0, 400)}`, durationMs, toolUses };
+  if (final.is_error) return { error: `claude error: ${String(final.result ?? '').slice(0, 300)}`, durationMs, toolUses };
   const u = final.usage ?? {};
   return {
     text: final.result ?? '',
@@ -266,10 +273,12 @@ async function runCheck(check, run, cwd, casePrompt, before) {
       return { pass: files.length > 0 && n <= check.value, detail: `${n} words in ${files.length} file(s)` };
     }
     case 'command': {
-      // "script" runs a Node file from evals/ with the trial dir as cwd; "cmd" runs a bash command.
-      const res = check.script
-        ? spawnSync(process.execPath, [resolve(HERE, check.script)], { cwd, encoding: 'utf8', timeout: check.timeout_ms ?? 60_000 })
-        : spawnSync('bash', ['-c', check.cmd], { cwd, encoding: 'utf8', timeout: check.timeout_ms ?? 60_000 });
+      // Runs one of OUR grading scripts from evals/ with the trial dir as cwd. Grading scripts read trial
+      // files as data only; they never require, import or execute anything the agent wrote. The child gets a
+      // scrubbed environment (PATH, and HOME pointing at the trial dir) so it cannot see real credentials.
+      if (!check.script) return { pass: false, detail: 'command checks need "script" (shell "cmd" is not supported)' };
+      const env = { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: cwd };
+      const res = spawnSync(process.execPath, [resolve(HERE, check.script)], { cwd, env, encoding: 'utf8', timeout: check.timeout_ms ?? 60_000 });
       const expected = check.exit ?? 0;
       return { pass: res.status === expected, detail: `exit ${res.status}: ${(res.stderr || res.stdout || '').trim().slice(0, 160)}` };
     }
@@ -448,6 +457,7 @@ function toMarkdown(summary, meta) {
     `- Model: \`${meta.model}\` (judge: \`${JUDGE_MODEL}\`)`,
     `- Mode: \`${meta.mode}\`, repetitions per arm: ${meta.reps}`,
     `- Claude Code: \`${meta.claudeVersion}\``,
+    ...(meta.runnerVersion ? [`- Runner: \`${meta.runnerVersion}\``] : []),
     `- Total benchmark spend: $${summary.totals.benchmarkCostUsd.toFixed(4)}`,
     '',
     '| Case | Pass (baseline) | Pass (skill) | Median output tokens (baseline -> skill) | Change | Median input tokens (baseline -> skill) | Median turns (baseline -> skill) | Errors |',
@@ -516,7 +526,7 @@ async function main() {
     console.log(`[${done}/${plan.length}] ${t.caseId} ${t.arm}#${t.rep} ${status} out=${t.outputTokens ?? '-'} $${spent.toFixed(3)}`);
   });
 
-  const meta = { date: new Date().toISOString(), model: args.model, mode: args.mode, reps: args.reps, claudeVersion: await claudeVersion() };
+  const meta = { date: new Date().toISOString(), model: args.model, mode: args.mode, reps: args.reps, claudeVersion: await claudeVersion(), runnerVersion: RUNNER_VERSION };
   const summary = summarize(trials, suite);
   mkdirSync(args.out, { recursive: true });
   const stamp = `${meta.date.slice(0, 16).replace(':', '')}-${args.model}-${args.mode}`;

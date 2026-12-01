@@ -1,0 +1,16 @@
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    devDependencies:
+      vite:
+        specifier: ^5.4.0
+        version: 5.4.10
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.4

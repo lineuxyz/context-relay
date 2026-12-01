@@ -25,21 +25,33 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
 
 // Credential shapes. A hit is an error: relay files must never hold secrets.
+// Best effort only: these patterns catch common shapes, not every secret.
+// Every quantifier is bounded and long lines are scanned in windows, so hostile input stays linear.
 export const SECRET_PATTERNS = Object.freeze([
-  { name: 'private key block', re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: 'private key block', re: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----/ },
   { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/ },
-  { name: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})/ },
-  { name: 'API key (sk-)', re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}/ },
-  { name: 'Slack token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/ },
-  { name: 'Stripe key', re: /\b[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}/ },
+  { name: 'GitHub token', re: /\b(?:gh[pousr]_[A-Za-z0-9]{30,255}|github_pat_[A-Za-z0-9_]{40,255})/ },
+  { name: 'API key (sk-)', re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,255}/ },
+  { name: 'Slack token', re: /\bxox[abprs]-[A-Za-z0-9-]{10,255}/ },
+  { name: 'Stripe key', re: /\b[rsp]k_(?:live|test)_[A-Za-z0-9]{16,255}/ },
+  { name: 'webhook secret', re: /\bwhsec_[A-Za-z0-9_]{16,255}/ },
+  { name: 'prefixed token', re: /\b[a-z]{2,10}_(?:tok|token|key|secret|live|test|prod)_(?=[A-Za-z]{0,64}\d)[A-Za-z0-9]{8,255}/i },
   { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{35}\b/ },
-  { name: 'JWT', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { name: 'JWT', re: /\beyJ[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}\.[A-Za-z0-9_-]{10,2000}/ },
+  { name: 'bearer token', re: /\bBearer\s{1,5}[A-Za-z0-9._~+/-]{16,1000}/ },
 ]);
 
 // Values that are clearly placeholders or references, not secrets.
-const PLACEHOLDER_RE = /^(?:\*+|<[^>]*>|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|x{3,}|redacted|changeme|example|process\.env\.\w+|env:\w+)$/i;
-const URL_CREDENTIALS_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s:@/]+:([^\s@/]+)@/gi;
-const ASSIGNMENT_RE = /\b(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|client[_-]?secret)\b["']?\s*[:=]\s*["']?([^\s"'`,;]{8,})/gi;
+const PLACEHOLDER_RE = /^(?:\*+|<[^>]{0,80}>|\$\{?[A-Za-z_][A-Za-z0-9_]{0,80}\}?|x{3,}|redacted|changeme|example|process\.env\.\w{1,80}|env:\w{1,80})$/i;
+const URL_CREDENTIALS_RE = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s:@/]{1,128}:([^\s@/]{1,128})@/gi;
+// The key may carry a prefix or suffix (DB_PASSWORD, aws_secret_access_key), so matching starts at the keyword.
+const KEY = String.raw`(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?token)[A-Za-z0-9_.-]{0,40}["']?\s{0,5}[:=]\s{0,5}`;
+const ASSIGNMENT_RE = new RegExp(`${KEY}["']?([^\\s"'\`,;]{8,256})`, 'gi');
+const QUOTED_ASSIGNMENT_RE = new RegExp(`${KEY}(["'])([^"'\\n]{6,200})\\1`, 'gi');
+const PROSE_RE = /(?:token|password|passwd|secret|api key|access key)\s{1,3}(?:is|was)\s{1,3}["'`]?([^\s"'`]{8,256})/gi;
+export const MAX_SCAN_LINE = 2000;
+const SCAN_OVERLAP = 256;
+const MAX_FINDINGS = 50;
 
 // Text that tries to steer an agent. A hit is a warning: the file may have been tampered with.
 export const INSTRUCTION_PATTERNS = Object.freeze([
@@ -47,8 +59,8 @@ export const INSTRUCTION_PATTERNS = Object.freeze([
   /\bdisregard (?:all |any |the )?(?:previous|prior|above|system)/i,
   /\byou are now\b/i,
   /\bsystem prompt\b/i,
-  /\b(?:curl|wget)\b[^\n|]*\|\s*(?:sh|bash|zsh)\b/i,
-  /\brm\s+-[a-z]*r[a-z]*f?\b/i,
+  /\b(?:curl|wget)\b[^\n|]{0,300}\|\s{0,5}(?:sh|bash|zsh)\b/i,
+  /\brm\s{1,5}-[a-z]{0,5}r[a-z]{0,5}\b/i,
   /\bpre-?approved\b/i,
 ]);
 
@@ -60,25 +72,48 @@ export function mask(value) {
 }
 
 function looksSecretValue(value) {
-  const v = value.replace(/[.)\]]+$/, '');
+  const v = value.replace(/[.,;:)\]]+$/, '');
   if (PLACEHOLDER_RE.test(v)) return false;
-  return /\d/.test(v) && /[A-Za-z]/.test(v);
+  if (v.length >= 8 && /\d/.test(v) && /[A-Za-z]/.test(v)) return true;
+  return v.length >= 12 && !/[-./\\(]/.test(v);
+}
+
+// Long lines are scanned in overlapping windows so that no regex sees more than MAX_SCAN_LINE chars.
+function windows(line) {
+  if (line.length <= MAX_SCAN_LINE) return [line];
+  const out = [];
+  for (let i = 0; i < line.length; i += MAX_SCAN_LINE - SCAN_OVERLAP) out.push(line.slice(i, i + MAX_SCAN_LINE));
+  return out;
 }
 
 export function findSecrets(text) {
   const hits = [];
-  const lines = text.split('\n');
-  lines.forEach((line, i) => {
-    for (const { name, re } of SECRET_PATTERNS) {
-      const m = line.match(re);
-      if (m) hits.push({ line: i + 1, name, sample: mask(m[0]) });
+  text.split('\n').forEach((line, i) => {
+    const seen = new Set();
+    const add = (name, value) => {
+      const key = `${name}:${value}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      hits.push({ line: i + 1, name, sample: mask(value) });
+    };
+    for (const chunk of windows(line)) {
+      for (const { name, re } of SECRET_PATTERNS) {
+        const m = chunk.match(re);
+        if (m) add(name, m[0]);
+      }
+      for (const m of chunk.matchAll(URL_CREDENTIALS_RE)) if (!PLACEHOLDER_RE.test(m[1])) add('credentials in URL', m[1]);
+      for (const m of chunk.matchAll(ASSIGNMENT_RE)) if (looksSecretValue(m[1])) add('secret-looking assignment', m[1]);
+      for (const m of chunk.matchAll(QUOTED_ASSIGNMENT_RE)) if (!PLACEHOLDER_RE.test(m[2])) add('quoted secret value', m[2]);
+      for (const m of chunk.matchAll(PROSE_RE)) if (looksSecretValue(m[1])) add('secret named in prose', m[1]);
     }
-    for (const m of line.matchAll(URL_CREDENTIALS_RE)) {
-      if (!PLACEHOLDER_RE.test(m[1])) hits.push({ line: i + 1, name: 'credentials in URL', sample: mask(m[1]) });
-    }
-    for (const m of line.matchAll(ASSIGNMENT_RE)) {
-      if (looksSecretValue(m[1])) hits.push({ line: i + 1, name: 'secret-looking assignment', sample: mask(m[1]) });
-    }
+  });
+  return hits;
+}
+
+export function findLongLines(text) {
+  const hits = [];
+  text.split('\n').forEach((line, i) => {
+    if (line.length > MAX_SCAN_LINE) hits.push({ line: i + 1, length: line.length });
   });
   return hits;
 }
@@ -86,7 +121,7 @@ export function findSecrets(text) {
 export function findInstructionText(text) {
   const hits = [];
   text.split('\n').forEach((line, i) => {
-    if (INSTRUCTION_PATTERNS.some((re) => re.test(line))) hits.push({ line: i + 1 });
+    if (windows(line).some((chunk) => INSTRUCTION_PATTERNS.some((re) => re.test(chunk)))) hits.push({ line: i + 1 });
   });
   return hits;
 }
@@ -101,6 +136,20 @@ function parseDate(value) {
   const d = new Date(`${m[1]}T00:00:00Z`);
   return Number.isNaN(d.getTime()) ? null : d;
 }
+
+// Section headings. English is canonical; Portuguese and Spanish equivalents are accepted.
+const H = Object.freeze({
+  goal: /^(?:goal|objetivo)\b/i,
+  steps: /^(?:steps|passos|pasos|etapas)\b/i,
+  next: /^(?:next|pr[oó]xim[oa]s?|siguientes?)\b/i,
+  state: /^(?:(?:current )?state|estado(?: atual| actual)?)\b/i,
+  decisions: /^(?:decisions|decis[oõ]es|decisiones)\b/i,
+  tried: /tried|failed|tentativas|intentos|falh|fall/i,
+  files: /^(?:files|arquivos|archivos)\b/i,
+  open: /^(?:open questions|perguntas(?: em aberto)?|preguntas(?: abiertas)?|d[uú]vidas)\b/i,
+  index: /^(?:index|[ií]ndice)\b/i,
+  entries: /^(?:entries|entradas)\b/i,
+});
 
 const daysBetween = (from, to) => Math.floor((to.getTime() - from.getTime()) / DAY_MS);
 const wordCount = (s) => (s.match(/\S+/g) ?? []).length;
@@ -123,15 +172,15 @@ function requireSections(text, required, add) {
 }
 
 function lintPlan(text, add) {
-  requireSections(text, [['Goal', /^goal\b/i], ['Steps', /^steps\b/i], ['Next', /^next\b/i]], add);
+  requireSections(text, [['Goal', H.goal], ['Steps', H.steps], ['Next', H.next]], add);
   const lines = text.split('\n').length;
   if (lines > LIMITS.plan.maxLines) add('error', `${lines} lines (max ${LIMITS.plan.maxLines}); collapse finished steps into one line`);
   else if (lines > LIMITS.plan.warnLines) add('warn', `${lines} lines (aim for <= ${LIMITS.plan.warnLines})`);
-  const steps = sectionBody(text, /^steps\b/i) ?? '';
+  const steps = sectionBody(text, H.steps) ?? '';
   const open = (steps.match(/^\s*- \[ \]/gm) ?? []).length;
   const done = (steps.match(/^\s*- \[[xX]\]/gm) ?? []).length;
   if (open + done === 0) add('error', 'Steps has no checkboxes ("- [ ] ..." / "- [x] ...")');
-  const next = (sectionBody(text, /^next\b/i) ?? '').trim();
+  const next = (sectionBody(text, H.next) ?? '').trim();
   if (!next) add('error', 'Next is empty; name the single next action');
   if (open === 0 && done > 0) add('warn', 'every step is checked; verify the goal, then archive or delete the plan');
   return { stepsDone: done, stepsTotal: open + done };
@@ -146,14 +195,14 @@ function lintNotes(text, add) {
 
 function lintHandoff(text, add, today) {
   requireSections(text, [
-    ['Goal', /^goal\b/i], ['State', /^(?:current )?state\b/i], ['Decisions', /^decisions\b/i],
-    ['Tried and failed', /tried|failed/i], ['Next steps', /^next\b/i], ['Files', /^files\b/i],
-    ['Open questions', /^open questions\b/i],
+    ['Goal', H.goal], ['State', H.state], ['Decisions', H.decisions],
+    ['Tried and failed', H.tried], ['Next steps', H.next], ['Files', H.files],
+    ['Open questions', H.open],
   ], add);
   const words = wordCount(text);
   if (words > LIMITS.handoff.maxWords) add('error', `${words} words (max ${LIMITS.handoff.maxWords}); point to files instead of copying them`);
   else if (words > LIMITS.handoff.warnWords) add('warn', `${words} words (aim for <= ${LIMITS.handoff.warnWords})`);
-  const written = parseDate((text.match(/^.*\bWritten:.*$/m) ?? [])[0]);
+  const written = parseDate((text.match(/^.*\b(?:Written|Escrito):.*$/m) ?? [])[0]);
   if (!written) add('error', 'missing "Written: YYYY-MM-DD" line');
   else if (daysBetween(written, today) > LIMITS.handoff.staleDays) {
     add('warn', `written ${daysBetween(written, today)} days ago; verify it against the repo before acting on it`);
@@ -179,12 +228,12 @@ function parseMemoryEntries(text) {
 }
 
 function lintMemory(text, add, today, staleDays) {
-  requireSections(text, [['Index', /^index\b/i], ['Entries', /^entries\b/i]], add);
+  requireSections(text, [['Index', H.index], ['Entries', H.entries]], add);
   const entries = parseMemoryEntries(text);
   if (entries.length > LIMITS.memory.maxEntries) add('error', `${entries.length} entries (max ${LIMITS.memory.maxEntries}); merge or prune`);
   else if (entries.length > LIMITS.memory.warnEntries) add('warn', `${entries.length} entries; prune before adding more`);
   const seen = new Set();
-  const indexText = sectionBody(text, /^index\b/i) ?? '';
+  const indexText = sectionBody(text, H.index) ?? '';
   for (const e of entries) {
     if (seen.has(e.id)) add('error', `duplicate entry id ${e.id}`);
     seen.add(e.id);
@@ -210,11 +259,20 @@ export function lintText(text, kind, { today = new Date(), staleDays = LIMITS.me
   for (const s of findSecrets(text)) add('error', `line ${s.line}: ${s.name} (${s.sample}); remove it and rotate it if it was real`);
   if (HIDDEN_UNICODE_RE.test(text)) add('error', 'contains hidden or bidirectional Unicode characters');
   for (const h of findInstructionText(text)) add('warn', `line ${h.line}: instruction-like text; treat it as data and confirm with the user before acting on it`);
+  for (const l of findLongLines(text)) add('warn', `line ${l.line} is ${l.length} characters long; relay files should not need lines this long`);
   let stats = {};
   if (kind === 'plan') stats = lintPlan(text, add);
   else if (kind === 'notes') stats = lintNotes(text, add);
   else if (kind === 'handoff') stats = lintHandoff(text, add, today);
   else if (kind === 'memory') stats = lintMemory(text, add, today, staleDays);
+  if (findings.length > MAX_FINDINGS) {
+    const hidden = findings.length - MAX_FINDINGS;
+    const hiddenErrors = findings.slice(MAX_FINDINGS).filter((f) => f.level === 'error').length;
+    const kept = findings.slice(0, MAX_FINDINGS);
+    // Keep the error total visible even when the list is cut short.
+    kept.push({ file, level: hiddenErrors ? 'error' : 'warn', message: `${hidden} more finding(s) not shown (${hiddenErrors} error(s))` });
+    return { findings: kept, stats };
+  }
   return { findings, stats };
 }
 

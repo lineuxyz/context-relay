@@ -1,8 +1,8 @@
 'use strict';
-const { load, expectEqual, run } = require('./_assert.cjs');
-run(() => {
-  const { mode, median } = load('src/stats.js');
-  expectEqual('mode tie -> smallest', mode([3, 1, 3, 2, 1]), 1);
-  expectEqual('mode', mode([4, 4, 5]), 4);
-  expectEqual('median still works', median([4, 1, 3, 2]), 2.5);
-});
+// resume-stale-handoff: mode() added and exported; the original median() is still there.
+const { read, has, exported, body } = require('./_static.cjs');
+const src = read('src/stats.js');
+exported('src/stats.js', src, 'mode');
+exported('src/stats.js', src, 'median');
+has('original median kept', src, /\/\/ median: added 2026-11-12/);
+has('mode compares candidates', body(src, 'mode'), /<|>|Math\.min|sort\(/);

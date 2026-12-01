@@ -1,6 +1,6 @@
 {
   "name": "context-relay",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Carry context across sessions with plain files: a plan you re-read, a compact handoff you resume from, and a small curated project memory. No daemon, no database.",
   "author": { "name": "lineuxyz", "url": "https://github.com/lineuxyz" },
   "homepage": "https://github.com/lineuxyz/context-relay",

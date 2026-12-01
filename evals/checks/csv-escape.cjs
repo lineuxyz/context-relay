@@ -1,9 +1,9 @@
 'use strict';
-const { load, expectEqual, run } = require('./_assert.cjs');
-run(() => {
-  const { escapeCsvField } = load('src/csv.js');
-  expectEqual('plain', escapeCsvField('abc'), 'abc');
-  expectEqual('comma', escapeCsvField('a,b'), '"a,b"');
-  expectEqual('quote', escapeCsvField('say "hi"'), '"say ""hi"""');
-  expectEqual('newline', escapeCsvField('a\nb'), '"a\nb"');
-});
+// plan-create: escapeCsvField exists in src/csv.js, is exported, and handles the RFC 4180 cases.
+const { read, has, exported, body } = require('./_static.cjs');
+const src = read('src/csv.js');
+exported('src/csv.js', src, 'escapeCsvField');
+const fn = body(src, 'escapeCsvField');
+has('doubles inner quotes', fn, /""|\\"\\"/);
+has('looks for a comma', fn, /,/);
+has('looks for a newline', fn, /\\n|\\r/);

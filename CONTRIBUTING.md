@@ -6,7 +6,7 @@ Small, focused pull requests are easiest to review. If you plan a larger change 
 
 ```bash
 node tests/validate.mjs           # frontmatter, manifests, links, hidden Unicode, secret shapes
-node --test tests/*.test.mjs      # unit tests for relay-lint.mjs
+node --test tests/*.test.mjs      # relay-lint.mjs and the grading scripts
 bash tests/test_install.sh        # installer, in a throwaway HOME
 node evals/run.mjs --dry-run      # benchmark suite is well-formed
 ```
@@ -19,6 +19,7 @@ CI runs the same checks plus shellcheck and a Windows install test.
 - Scripts use Node 18+ built-ins only. No npm dependencies, no network.
 - A SKILL.md stays under 300 lines. Long examples go to `references/`.
 - A change to a skill's behaviour needs a benchmark case that shows it, in `evals/cases.json`, with a deterministic check where one is possible.
+- Grading scripts (`evals/checks/*.cjs`) read trial files as text through `evals/checks/_static.cjs`. They must never `require`, `import` or execute anything from the trial directory; `tests/grading-checks.test.mjs` enforces this and checks every script against a right and a wrong solution.
 - Benchmark numbers in the docs come from committed files in `evals/results/`. Do not edit numbers by hand, and do not drop a result file that the docs cite.
 - Never commit real credentials, even in fixtures. Fixture secrets are fake and must not match the patterns in `tests/validate.mjs`.
 

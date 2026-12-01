@@ -64,16 +64,44 @@ function Test-OwnedByUs([string]$Path) {
   return $false
 }
 
+function Get-BackupPath([string]$Dest) {
+  # Backups go to a sibling folder (e.g. ~/.claude/skill-backups), never inside skills/ or agents/,
+  # so the host does not load an old copy as a duplicate.
+  $parent = Split-Path $Dest -Parent
+  $kind = (Split-Path $parent -Leaf).TrimEnd('s')
+  $root = Join-Path (Split-Path $parent -Parent) "$kind-backups"
+  return (Join-Path $root ("{0}.{1}" -f (Split-Path $Dest -Leaf), (Get-Date -Format yyyyMMddHHmmss)))
+}
+
+function Move-ToBackup([string]$Path, [string]$Reason) {
+  $backup = Get-BackupPath $Path
+  Write-Host "  $Path $Reason, moving it to $backup"
+  Invoke-Step "move $Path -> $backup" {
+    New-Item -ItemType Directory -Force -Path (Split-Path $backup -Parent) | Out-Null
+    Move-Item $Path $backup
+  }
+}
+
+function Get-TreeHash([string]$Path) {
+  if (Test-Path $Path -PathType Leaf) { return (Get-FileHash $Path).Hash }
+  $files = Get-ChildItem $Path -Recurse -File | Where-Object { $_.Name -ne $Marker } | Sort-Object FullName
+  ($files | ForEach-Object { $_.FullName.Substring($Path.Length) + ':' + (Get-FileHash $_.FullName).Hash }) -join '|'
+}
+
+function Test-Unmodified([string]$Source, [string]$Dest) {
+  return ((Get-TreeHash $Source) -eq (Get-TreeHash $Dest))
+}
+
 function Install-Entry([string]$Source, [string]$DestDir) {
   $dest = Join-Path $DestDir (Split-Path $Source -Leaf)
   Invoke-Step "create $DestDir" { New-Item -ItemType Directory -Force -Path $DestDir | Out-Null }
   if (Test-Path $dest) {
-    if (Test-OwnedByUs $dest) {
+    if ((Test-OwnedByUs $dest) -and -not (Test-Unmodified $Source $dest)) {
+      Move-ToBackup $dest 'has local edits'
+    } elseif (Test-OwnedByUs $dest) {
       Invoke-Step "remove old $dest" { Remove-Item $dest -Recurse -Force }
     } else {
-      $backup = "$dest.backup-$(Get-Date -Format yyyyMMddHHmmss)"
-      Write-Host "  existing $dest was not installed by $PackageName, moving it to $backup"
-      Invoke-Step "move $dest -> $backup" { Move-Item $dest $backup }
+      Move-ToBackup $dest "was not installed by $PackageName"
     }
   }
   Invoke-Step "copy $Source -> $dest" {
@@ -83,8 +111,10 @@ function Install-Entry([string]$Source, [string]$DestDir) {
   Write-Host "  + $dest"
 }
 
-function Uninstall-Entry([string]$Path) {
-  if ((Test-Path $Path) -and (Test-OwnedByUs $Path)) {
+function Uninstall-Entry([string]$Path, [string]$Source) {
+  if ((Test-Path $Path) -and (Test-OwnedByUs $Path) -and (Test-Path $Source) -and -not (Test-Unmodified $Source $Path)) {
+    Move-ToBackup $Path 'has local edits'
+  } elseif ((Test-Path $Path) -and (Test-OwnedByUs $Path)) {
     Invoke-Step "remove $Path" { Remove-Item $Path -Recurse -Force }
     Write-Host "  - $Path"
   }
@@ -102,11 +132,11 @@ if (Test-Path $agentsSource) { $agentFiles = Get-ChildItem $agentsSource -Filter
 foreach ($t in $targets) {
   Write-Host $t.Label
   foreach ($s in $skills) {
-    if ($Uninstall) { Uninstall-Entry (Join-Path $t.Skills $s.Name) } else { Install-Entry $s.FullName $t.Skills }
+    if ($Uninstall) { Uninstall-Entry (Join-Path $t.Skills $s.Name) $s.FullName } else { Install-Entry $s.FullName $t.Skills }
   }
   if ($t.Agents) {
     foreach ($a in $agentFiles) {
-      if ($Uninstall) { Uninstall-Entry (Join-Path $t.Agents $a.Name) } else { Install-Entry $a.FullName $t.Agents }
+      if ($Uninstall) { Uninstall-Entry (Join-Path $t.Agents $a.Name) $a.FullName } else { Install-Entry $a.FullName $t.Agents }
     }
   }
 }

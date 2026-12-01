@@ -77,17 +77,39 @@ esac
 valid_name() { [[ "$1" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; }
 timestamp() { date +%Y%m%d%H%M%S; }
 
+# Backups go to a sibling folder (e.g. ~/.claude/skill-backups/), never inside skills/ or agents/,
+# so the host does not load an old copy as a duplicate skill or agent.
+backup_path() {
+  local dest="$1"
+  local parent kind
+  parent="$(dirname "$dest")"
+  kind="$(basename "$parent")"
+  printf '%s/%s-backups/%s.%s' "$(dirname "$parent")" "${kind%s}" "$(basename "$dest")" "$(timestamp)"
+}
+
+move_to_backup() {
+  local dest="$1" reason="$2"
+  local backup
+  backup="$(backup_path "$dest")"
+  log "  $dest $reason, moving it to $backup"
+  run mkdir -p "$(dirname "$backup")"
+  run mv "$dest" "$backup"
+}
+
 install_skill() {
   local src="$1" dest_dir="$2" name="$3"
   local dest="$dest_dir/$name"
   run mkdir -p "$dest_dir"
   if [ -e "$dest" ] || [ -L "$dest" ]; then
-    if [ -L "$dest" ] || [ -f "$dest/$MARKER_FILE" ]; then
+    if [ -L "$dest" ]; then
+      run rm -f "$dest"
+    elif [ -f "$dest/$MARKER_FILE" ] && diff -rq -x "$MARKER_FILE" "$src" "$dest" > /dev/null 2>&1; then
       run rm -rf "$dest"
+    elif [ -f "$dest/$MARKER_FILE" ]; then
+      # Our copy, but the user edited it since: keep their edits.
+      move_to_backup "$dest" "has local edits"
     else
-      local backup="$dest.backup-$(timestamp)"
-      log "  existing $dest was not installed by $PACKAGE_NAME, moving it to $backup"
-      run mv "$dest" "$backup"
+      move_to_backup "$dest" "was not installed by $PACKAGE_NAME"
     fi
   fi
   if [ "$MODE" = "link" ]; then
@@ -103,10 +125,8 @@ install_agent_file() {
   local src="$1" dest_dir="$2"
   local dest="$dest_dir/$(basename "$src")"
   run mkdir -p "$dest_dir"
-  if [ -e "$dest" ] && [ ! -L "$dest" ] && ! grep -q "installed-by: $PACKAGE_NAME" "$dest" 2>/dev/null; then
-    local backup="$dest.backup-$(timestamp)"
-    log "  existing $dest was not installed by $PACKAGE_NAME, moving it to $backup"
-    run mv "$dest" "$backup"
+  if [ -e "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$src" "$dest"; then
+    move_to_backup "$dest" "differs from this package's copy"
   fi
   if [ "$MODE" = "link" ]; then run ln -sf "$src" "$dest"; else run cp "$src" "$dest"; fi
   log "  + $dest"
@@ -118,7 +138,12 @@ uninstall_entry() {
   if [ -L "$dest" ]; then
     case "$(readlink "$dest")" in "$REPO_DIR"/*) run rm -f "$dest"; log "  - $dest" ;; esac
   elif [ -d "$dest" ] && [ -f "$dest/$MARKER_FILE" ] && [ "$(cat "$dest/$MARKER_FILE")" = "$PACKAGE_NAME" ]; then
-    run rm -rf "$dest"; log "  - $dest"
+    local src="$REPO_DIR/skills/$(basename "$dest")"
+    if [ -d "$src" ] && ! diff -rq -x "$MARKER_FILE" "$src" "$dest" > /dev/null 2>&1; then
+      move_to_backup "$dest" "has local edits"
+    else
+      run rm -rf "$dest"; log "  - $dest"
+    fi
   elif [ -f "$dest" ] && grep -q "installed-by: $PACKAGE_NAME" "$dest" 2>/dev/null; then
     run rm -f "$dest"; log "  - $dest"
   fi

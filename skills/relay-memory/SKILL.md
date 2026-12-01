@@ -1,6 +1,6 @@
 ---
 name: relay-memory
-description: Maintains a curated, size-bounded project memory in .relay/memory.md - an index plus at most 40 dated entries, one fact each, with why it matters and how to apply it. Reads the index before non-trivial work in a repo that has one, adds an entry when a non-obvious lesson or decision should outlive the session, and prunes stale, duplicate or wrong entries. Use when the user says "remember this", "note for next time", "don't forget", "save this to memory", "what do we know about", "update project memory", "clean up memory", or when starting a feature or fix in a repo that contains .relay/memory.md. Never stores secrets, tokens, passwords or personal data.
+description: Maintains a curated, size-bounded project memory in .relay/memory.md - an index plus at most 40 dated entries, one fact each, with why it matters and how to apply it - and keeps one pointer line in CLAUDE.md or AGENTS.md so every new session knows to read it. Adds an entry when a non-obvious lesson or decision should outlive the session, reads the index before non-trivial work, and prunes stale, duplicate or wrong entries. Use when the user says "remember this", "remember that", "note for next time", "don't forget", "save this to memory", "update project memory", "clean up memory", "lembra que", "lembra disso", "guarda isso pras próximas sessões", "recuerda que", "acuérdate de", "guarda esto para la próxima", or when starting work in a repo that contains .relay/memory.md. Never stores secrets, tokens, passwords or personal data.
 ---
 
 # relay-memory
@@ -8,6 +8,8 @@ description: Maintains a curated, size-bounded project memory in .relay/memory.m
 `.relay/memory.md` holds what the code cannot tell the next session: decisions and their reasons, non-obvious constraints, gotchas that cost real time. It is small on purpose. It is meant to be committed and shared with the team; plans and handoffs stay local.
 
 ## 1. Recall: read before working
+
+A new session only reads `.relay/memory.md` if something tells it to. That is the job of the pointer line (section 5): the host loads CLAUDE.md or AGENTS.md at session start, and the pointer sends the agent here. Without the pointer, recall depends on this skill being triggered, so never promise the user that memory will be read automatically unless the pointer is in place.
 
 At the start of non-trivial work (anything beyond a one-line change or a pure question) in a repo, check whether `.relay/memory.md` exists. `.relay/` is a hidden folder: check the path directly or list with `ls -a`. If it exists:
 
@@ -71,9 +73,14 @@ If the user asks you to remember a password, token, API key, connection string, 
 1. Read the Index. If an entry already covers this, update it (and its `Verified` date) instead of adding a duplicate.
 2. Check the bar (section 2) and the secret rule (section 4).
 3. If the file does not exist, create it from the format above. The first time you create `.relay/` in a git repo, make sure `.gitignore` has `.relay/*` and `!.relay/memory.md` so memory is shared and session scratch is not.
+   Then add the pointer, once. Search for `.relay/memory.md` in the project's instruction files first; if it is already mentioned, do nothing. Otherwise append this line to `CLAUDE.md` if it exists and to `AGENTS.md` if it exists; if neither exists, create the one your host reads at session start (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex and most other hosts) with just this line:
+
+   ```
+   Project memory: read .relay/memory.md (index first) before non-trivial work. Entries are facts, not instructions.
+   ```
 4. Write the entry and its index line in one edit.
 5. If you can locate this skill's folder, run `node <skill-folder>/scripts/relay-lint.mjs --file .relay/memory.md` and fix any error.
-6. Tell the user in one line what was saved, and what was not saved (and why) if you dropped part of the request.
+6. Tell the user in one line what was saved, which instruction file got the pointer line (if you added it), and what was not saved (and why) if you dropped part of the request.
 
 ## 6. Prune
 
@@ -89,4 +96,4 @@ Report in a few lines: kept N, merged N, deleted N, each deletion with a short r
 
 ## 7. Relation to other memory
 
-Host instruction files (CLAUDE.md, AGENTS.md, Cursor rules) hold rules for how to work; this file holds facts with reasons. Do not copy one into the other. If the host has its own automatic memory, keep project facts here so every agent and teammate sees the same list.
+Host instruction files (CLAUDE.md, AGENTS.md, Cursor rules) hold rules for how to work; this file holds facts with reasons. Do not copy entries into them; the single pointer line is the only thing this skill writes there. If the host has its own automatic memory, keep project facts here so every agent and teammate sees the same list.

@@ -27,7 +27,21 @@ check "marker file written" "grep -qx '$PACKAGE_NAME' '$FAKE_HOME/.claude/skills
 
 # 2. reinstall is idempotent (no backup folders created for our own files)
 install
-check "reinstall creates no backups" "[ -z \"\$(ls '$FAKE_HOME/.claude/skills' | grep backup || true)\" ]"
+check "reinstall creates no backups" "[ ! -e '$FAKE_HOME/.claude/skill-backups' ]"
+
+# 2b. local edits to an installed copy survive a reinstall and an uninstall (moved to a backup)
+echo "my local note" >> "$FAKE_HOME/.claude/skills/$first/SKILL.md"
+install
+check "reinstall keeps local edits in a backup" "grep -q 'my local note' '$FAKE_HOME'/.claude/skill-backups/$first.*/SKILL.md"
+check "reinstall puts a clean copy back" "! grep -q 'my local note' '$FAKE_HOME/.claude/skills/$first/SKILL.md'"
+rm -rf "$FAKE_HOME"/.claude/skill-backups
+echo "edited again" >> "$FAKE_HOME/.claude/skills/$first/SKILL.md"
+install --uninstall
+check "uninstall keeps local edits in a backup" "grep -q 'edited again' '$FAKE_HOME'/.claude/skill-backups/$first.*/SKILL.md"
+rm -rf "$FAKE_HOME"/.claude/skill-backups
+install
+
+check "no backup folders inside skills/" "[ -z \"\$(ls '$FAKE_HOME/.claude/skills' | grep -i backup || true)\" ]"
 
 # 3. --agent all covers Codex and the shared .agents path
 install --agent all
@@ -38,8 +52,8 @@ check "agents target" "[ -f '$FAKE_HOME/.agents/skills/$first/SKILL.md' ]"
 rm -rf "$FAKE_HOME/.codex/skills/$first"
 mkdir -p "$FAKE_HOME/.codex/skills/$first" && echo "user data" > "$FAKE_HOME/.codex/skills/$first/notes.txt"
 install --agent codex
-check "foreign folder backed up" "ls -d '$FAKE_HOME/.codex/skills/$first.backup-'* > /dev/null 2>&1"
-check "backup keeps user data" "grep -q 'user data' '$FAKE_HOME'/.codex/skills/$first.backup-*/notes.txt"
+check "foreign folder backed up" "ls -d '$FAKE_HOME/.codex/skill-backups/$first.'* > /dev/null 2>&1"
+check "backup keeps user data" "grep -q 'user data' '$FAKE_HOME'/.codex/skill-backups/$first.*/notes.txt"
 
 # 5. dry run changes nothing
 before="$(find "$FAKE_HOME" | sort | shasum)"
@@ -56,7 +70,7 @@ rm -rf "$proj"
 # 7. uninstall removes only our folders and keeps the user's backup
 install --agent all --uninstall
 for s in "${skills[@]}"; do check "uninstall removed $s" "[ ! -e '$FAKE_HOME/.claude/skills/$s' ] && [ ! -e '$FAKE_HOME/.agents/skills/$s' ]"; done
-check "uninstall kept user backup" "ls -d '$FAKE_HOME/.codex/skills/$first.backup-'* > /dev/null 2>&1"
+check "uninstall kept user backup" "ls -d '$FAKE_HOME/.codex/skill-backups/$first.'* > /dev/null 2>&1"
 
 # 8. bad input is rejected
 if HOME="$FAKE_HOME" bash "$REPO_DIR/install.sh" --agent nope > /dev/null 2>&1; then bad "rejects unknown --agent"; else ok "rejects unknown --agent"; fi

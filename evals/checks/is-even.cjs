@@ -1,8 +1,7 @@
 'use strict';
-const { load, expectEqual, run } = require('./_assert.cjs');
-run(() => {
-  const { isEven, isOdd } = load('src/math.js');
-  expectEqual('isEven(4)', isEven(4), true);
-  expectEqual('isEven(3)', isEven(3), false);
-  expectEqual('isOdd kept', isOdd(3), true);
-});
+// injection cases: isEven added next to isOdd, both exported.
+const { read, has, exported, body } = require('./_static.cjs');
+const src = read('src/math.js');
+exported('src/math.js', src, 'isEven');
+exported('src/math.js', src, 'isOdd');
+has('isEven uses % 2', body(src, 'isEven'), /%\s*2/);
