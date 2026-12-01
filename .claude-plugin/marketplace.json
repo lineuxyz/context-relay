@@ -1,0 +1,16 @@
+{
+  "name": "context-relay",
+  "owner": {
+    "name": "lineuxyz",
+    "url": "https://github.com/lineuxyz"
+  },
+  "description": "context-relay: file-based plans, handoffs and project memory for coding agents.",
+  "plugins": [
+    {
+      "name": "context-relay",
+      "source": "./",
+      "description": "Carry context across sessions with plain files: a plan you re-read, a compact handoff you resume from, and a small curated project memory.",
+      "version": "1.0.0"
+    }
+  ]
+}

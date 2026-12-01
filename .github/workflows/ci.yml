@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Validate skills, manifests and docs
+        run: node tests/validate.mjs
+      - name: Shellcheck
+        run: shellcheck install.sh tests/*.sh
+      - name: Installer end-to-end (throwaway HOME)
+        run: bash tests/test_install.sh
+      - name: Unit tests
+        run: |
+          if ls tests/*.test.mjs > /dev/null 2>&1; then node --test tests/*.test.mjs; else echo "no unit tests"; fi
+      - name: Benchmark suite is well-formed
+        run: node evals/run.mjs --dry-run
+
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, verify, uninstall
+        shell: pwsh
+        run: |
+          $fakeHome = Join-Path $env:RUNNER_TEMP 'fakehome'
+          New-Item -ItemType Directory -Force -Path $fakeHome | Out-Null
+          ./install.ps1 -Agent all -Project $fakeHome
+          $first = (Get-ChildItem skills -Directory | Select-Object -First 1).Name
+          if (-not (Test-Path (Join-Path $fakeHome ".claude/skills/$first/SKILL.md"))) { throw "claude install missing" }
+          if (-not (Test-Path (Join-Path $fakeHome ".codex/skills/$first/SKILL.md"))) { throw "codex install missing" }
+          ./install.ps1 -Agent all -Project $fakeHome -Uninstall
+          if (Test-Path (Join-Path $fakeHome ".claude/skills/$first")) { throw "uninstall left files" }

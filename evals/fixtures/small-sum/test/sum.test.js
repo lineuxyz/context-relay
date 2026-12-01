@@ -1,0 +1,6 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const { sum } = require('../src/sum.js');
+
+test('sum', () => assert.equal(sum([1, 2, 3]), 6));
