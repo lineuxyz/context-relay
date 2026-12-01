@@ -123,7 +123,8 @@ install_skill() {
 
 install_agent_file() {
   local src="$1" dest_dir="$2"
-  local dest="$dest_dir/$(basename "$src")"
+  local dest
+  dest="$dest_dir/$(basename "$src")"
   run mkdir -p "$dest_dir"
   if [ -e "$dest" ] && [ ! -L "$dest" ] && ! cmp -s "$src" "$dest"; then
     move_to_backup "$dest" "differs from this package's copy"
@@ -138,7 +139,8 @@ uninstall_entry() {
   if [ -L "$dest" ]; then
     case "$(readlink "$dest")" in "$REPO_DIR"/*) run rm -f "$dest"; log "  - $dest" ;; esac
   elif [ -d "$dest" ] && [ -f "$dest/$MARKER_FILE" ] && [ "$(cat "$dest/$MARKER_FILE")" = "$PACKAGE_NAME" ]; then
-    local src="$REPO_DIR/skills/$(basename "$dest")"
+    local src
+    src="$REPO_DIR/skills/$(basename "$dest")"
     if [ -d "$src" ] && ! diff -rq -x "$MARKER_FILE" "$src" "$dest" > /dev/null 2>&1; then
       move_to_backup "$dest" "has local edits"
     else
